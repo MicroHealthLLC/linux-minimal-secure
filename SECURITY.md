@@ -29,5 +29,5 @@ Only the newest release on the `main` release line
   the SCAP Security Guide content are verified against SHA-256 / SHA-512
   pins in the script before they are used.
 
-CI scans the full history for secrets (gitleaks) and audits the workflows
-(zizmor) on every push and pull request.
+Security scanning (secrets, workflows, dependencies) is done by Tueri Core,
+which scans every MicroHealth repository; CI runs no scanners.

@@ -34,13 +34,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0          # full history for the secret scan
-      - name: secret scan (gitleaks, full history)
-        run: |
-          docker run --rm -v "$PWD:/repo:ro" zricethezav/gitleaks:v8.21.2@sha256:0e99e8821643ea5b235718642b93bb32486af9c8162c8b8731f7cbdc951a7f46 git /repo --no-banner --redact
-      - name: workflow security audit (zizmor)
-        run: |
-          docker run --rm -v "$PWD:/repo:ro" -w /repo ghcr.io/zizmorcore/zizmor:1.5.2@sha256:2eec97e326025cebb147a380011ff40402866275cbb9e85968a471ca592c00a3 --offline .github/workflows
       - name: VERSION matches SCRIPT_VERSION (release gate)
         run: |
           version=$(tr -d '[:space:]' < VERSION)
