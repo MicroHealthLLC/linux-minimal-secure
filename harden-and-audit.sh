@@ -1806,8 +1806,13 @@ configure_audit_rules() {
 ## the kernel drops the record and logs it instead of blocking every audited
 ## process for up to 60 s (a stalled auditd would otherwise freeze sshd and
 ## every service: a hung cloud machine).
+## Backlog 65536 (was 8192): a parallel build (cargo/gcc on 32 cores, every
+## exec and unlink audited) overflowed 8192 within seconds while the disk was
+## busy; the kernel then dropped millions of records and flooded the console
+## with "audit_backlog > audit_backlog_limit" until the host stopped
+## responding (2026-12-02). Worst case ~64k queued records, tens of MB.
 -D
--b 8192
+-b 65536
 --backlog_wait_time 0
 -f 1
 ## Keep loading the remaining rules if one rule is rejected (e.g. a syscall
@@ -2855,6 +2860,13 @@ fs.protected_hardlinks = 1
 fs.protected_symlinks = 1
 fs.protected_fifos = 2
 fs.protected_regular = 2
+
+# --- Console: only errors and worse reach the console. With the distribution
+# default (Ubuntu 26.04 /usr/lib/sysctl.d/55-console-messages.conf: 4 4 1 7)
+# every audit backlog/lost warning is written to the console synchronously; in
+# an audit flood that made a VM unusable (2026-12-02). Everything still goes
+# to the kernel ring buffer and the journal.
+kernel.printk = 3 4 1 3
 EOF
     # Systemd ships rp_filter=2 (loose) in /usr/lib/sysctl.d/50-default.conf;
     # an /etc file of the same name masks it so only one value exists.
@@ -4665,6 +4677,11 @@ aide_bulk_excludes() {
 !/(root|home/[^/]+)/\.config/(?!(autostart|systemd)(/|$))[^/]+(/|$)
 # Swap files (contents change with every page out)
 !/(swap\.img|swapfile)$
+# Runtime state (tmpfs, rebuilt every boot) and sudo session recordings
+# (sudoers log_input/log_output: they grow with every sudo, tens of thousands
+# of files on a host driven by automation).
+!/run(/|$)
+!/var/log/sudo-io(/|$)
 EOF
     cat <<'EOF'
 # Kubernetes: etcd data, block storage (Longhorn/OpenEBS), pod and container logs
@@ -4760,9 +4777,20 @@ configure_aide_config() {
         systemctl disable --now aidecheck.timer aidecheck.service >/dev/null 2>&1 || true
         rm -f /etc/systemd/system/aidecheck.service /etc/systemd/system/aidecheck.timer
         systemctl daemon-reload
+        # The vendor unit runs at normal CPU/IO priority: on a large busy disk the
+        # check (an hour, GBs of memory) competed with the workload. Same
+        # priority as our own aidecheck.service.
+        write_file 0644 /etc/systemd/system/dailyaidecheck.service.d/60-harden-priority.conf <<EOF
+# Managed by ${SCRIPT_NAME} - AIDE only uses idle CPU and disk time.
+[Service]
+Nice=19
+CPUSchedulingPolicy=batch
+IOSchedulingClass=idle
+EOF
+        systemctl daemon-reload
         systemctl enable dailyaidecheck.timer >/dev/null 2>&1 || true
         systemctl start dailyaidecheck.timer >/dev/null 2>&1 || true
-        log "AIDE: vendor dailyaidecheck.timer enabled"
+        log "AIDE: vendor dailyaidecheck.timer enabled (idle priority)"
         return 0
     fi
     write_file 0644 /etc/systemd/system/aidecheck.service <<EOF

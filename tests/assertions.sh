@@ -175,6 +175,7 @@ check "disk_error_action = SYSLOG"       conf $A disk_error_action SYSLOG
 check "no SUSPEND/SINGLE/HALT anywhere in auditd.conf" bash -c "! grep -Eiq '=[[:space:]]*(suspend|single|halt)\b' $A"
 check "audit failure mode -f 1 (never panic)" bash -c "grep -hq '^-f 1' /etc/audit/rules.d/*.rules && ! grep -hq '^-f 2' /etc/audit/rules.d/*.rules"
 check "audit backlog never blocks processes (backlog_wait_time 0)" bash -c "grep -hq '^--backlog_wait_time 0$' /etc/audit/rules.d/*.rules"
+check "audit backlog sized for build bursts (-b 65536)" bash -c "grep -hq '^-b 65536$' /etc/audit/rules.d/10-harden-base.rules"
 check "no kernel panic / reboot-on-oops settings" bash -c "! grep -REhs '^[[:space:]]*kernel\\.(panic|panic_on_oops|panic_on_warn)[[:space:]]*=[[:space:]]*[1-9]' /etc/sysctl.conf /etc/sysctl.d/"
 check "every fstab line added by the script has nofail" bash -c "! grep -E '^(tmpfs[[:space:]]+/dev/shm|/var/tmp[[:space:]]+/var/tmp)[[:space:]]' /etc/fstab | grep -vq nofail"
 check "audit rules immutable (-e 2)" grep -q '^-e 2' /etc/audit/rules.d/99-harden-finalize.rules
@@ -286,6 +287,7 @@ check "container host: overlay not blacklisted" bash -c "! grep -q 'install over
 fi
 check "boot-time kernel.sysrq = 0"               sysctl_is kernel.sysrq 0
 check "boot-time fs.protected_fifos = 2"         sysctl_is fs.protected_fifos 2
+check "boot-time kernel.printk = 3 4 1 3 (no console floods)" sysctl_is kernel.printk "3 4 1 3"
 if [[ ${CI_PRIVILEGED:-0} == 1 ]]; then
     check "runtime net.ipv4.conf.all.accept_redirects = 0" bash -c "[[ \$(sysctl -n net.ipv4.conf.all.accept_redirects) == 0 ]]"
     if ctr || pve; then
@@ -493,6 +495,8 @@ check "AIDE excludes container storage and caches" grep -qs '^!/var/cache(/|\$)'
 if aide -h 2>&1 | grep -q -- '--path-check'; then
 # "no matching rule": EL's aide.conf has no catch-all, so the path is unwatched anyway.
 check "AIDE skips container storage" bash -c "aide --config $AC -p f:/var/lib/containerd/x 2>&1 | grep -Eq 'negative rule|no matching rule'"
+check "AIDE skips /run" bash -c "aide --config $AC -p f:/run/user/1000/x 2>&1 | grep -Eq 'negative rule|no matching rule'"
+check "AIDE skips sudo session recordings" bash -c "aide --config $AC -p f:/var/log/sudo-io/root/00/00/01/log 2>&1 | grep -Eq 'negative rule|no matching rule'"
 check "AIDE skips caches" bash -c "aide --config $AC -p f:/var/cache/x 2>&1 | grep -Eq 'negative rule|no matching rule'"
 check "AIDE skips home repositories" bash -c "aide --config $AC -p f:/root/project/x 2>&1 | grep -Eq 'negative rule|no matching rule'"
 check "AIDE skips home dot-dir data" bash -c "aide --config $AC -p f:/root/.work/repo/x 2>&1 | grep -Eq 'negative rule|no matching rule'"
@@ -526,6 +530,7 @@ if rhel; then
     :   # EL: /etc/crontab (asserted above)
 elif [[ $OS == ubuntu && ( -f /usr/lib/systemd/system/dailyaidecheck.timer || -f /lib/systemd/system/dailyaidecheck.timer ) ]]; then
     check "vendor dailyaidecheck.timer enabled" systemctl is-enabled dailyaidecheck.timer
+    check "vendor dailyaidecheck runs at idle IO priority" bash -c "[[ \$(systemctl show -p IOSchedulingClass --value dailyaidecheck.service) == 3 ]]"
     check "no duplicate aidecheck.timer" bash -c "! systemctl cat aidecheck.timer >/dev/null 2>&1"
 else
     check "aidecheck.service and timer enabled" bash -c "systemctl is-enabled aidecheck.service && systemctl is-enabled aidecheck.timer"

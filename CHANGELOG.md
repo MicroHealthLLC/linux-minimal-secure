@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **An audit flood can no longer hang the host (all distributions).** On 2026-12-02 a hardened Ubuntu 26.04 dev VM stopped responding: a parallel cargo/gcc build (every `execve` and `unlink` audited) on an already busy disk overflowed the 8192-record kernel audit backlog. The kernel dropped 7.6 million records and wrote every `audit_backlog > audit_backlog_limit` warning to the console, because Ubuntu 26.04's `/usr/lib/sysctl.d/55-console-messages.conf` sets `kernel.printk = 4 4 1 7`. Fixes:
+  - The audit backlog is now `-b 65536` (`10-harden-base.rules`), loaded by auditd at boot. The kernel command line keeps `audit_backlog_limit=8192`, which the SCAP rule `grub2_audit_backlog_limit_argument` checks and which only covers early boot. `backlog_wait_time 0` and `-f 1` are unchanged: a full backlog still drops records instead of blocking processes.
+  - `60-harden.conf` sets `kernel.printk = 3 4 1 3`, so only errors reach the console. Conflicting vendor files (such as `55-console-messages.conf`) are masked like the other sysctl conflicts.
+  - Ubuntu's vendor `dailyaidecheck.service` now runs at idle CPU and IO priority (`dailyaidecheck.service.d/60-harden-priority.conf`), like the script's own `aidecheck.service`. Before, it ran for about an hour at normal priority and peaked at 6.9 GB of memory.
+  - AIDE no longer scans `/run` (tmpfs runtime state) or `/var/log/sudo-io` (sudo session recordings, which grow with every sudo).
+  Existing hosts pick this up on the next run. The new backlog takes effect after a reboot, because the audit rules are immutable (`-e 2`).
+
 - **fail2ban is removed (all distributions).** It is no longer installed, and step 5.15 now stops, disables and purges it where an earlier version installed it (together with `60-harden.local`, `70-trusted-peers.local` and the Proxmox VE `harden-proxmox` filter). Brute-force response on managed hosts is the TueriCore agent's HIDS, which white-lists the internal networks and protects the admin accounts. Two responders banning on the same failed sign-ins locked administrators, the DSC controller and cluster peers out (2026-11-27). The step warns when `tuericore-agent` is not running, because such a host then has no brute-force response. `FAIL2BAN_IGNOREIP` is gone; the RHEL family no longer pulls fail2ban from EPEL (EPEL stays for dkms). The step number is unchanged.
 
 ## 2.2.2
