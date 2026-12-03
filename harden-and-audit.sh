@@ -1798,6 +1798,19 @@ configure_audit_rules() {
         backup_file "${rules_dir}/audit.rules"
         rm -f "${rules_dir}/audit.rules"
     fi
+    # augenrules keeps only the LAST -b in `ls -v` order, so another file's
+    # smaller backlog (an earlier CIS script's cis.rules: -b 8192) silently wins
+    # over 10-harden-base.rules. Comment those lines out; larger values stay.
+    local rf bval
+    for rf in "${rules_dir}"/*.rules; do
+        [[ -f $rf && $rf != "${rules_dir}/10-harden-base.rules" ]] || continue
+        while read -r bval; do
+            [[ $bval =~ ^[0-9]+$ ]] && (( bval < 65536 )) || continue
+            backup_file "$rf"
+            sed -i -E "s/^([[:space:]]*-b[[:space:]]+${bval}[[:space:]]*)$/## overridden by ${MARK} (-b 65536 in 10-harden-base.rules): \\1/" "$rf"
+            log "audit: smaller backlog (-b ${bval}) in ${rf} commented out"
+        done < <(sed -nE 's/^[[:space:]]*-b[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$rf")
+    done
     write_file 0640 ${rules_dir}/10-harden-base.rules <<'EOF'
 ## Managed by harden-and-audit.sh
 ## Remove existing rules, size the backlog for bursts, and on audit failure
