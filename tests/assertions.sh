@@ -486,6 +486,12 @@ fi
 # fail2ban is removed (2026-11-27): brute-force response is the TueriCore agent's HIDS.
 check "fail2ban not installed" bash -c "! command -v fail2ban-client"
 check "fail2ban jail files removed" bash -c "[[ ! -e /etc/fail2ban/jail.d/60-harden.local ]]"
+# ...and blocked from coming back (2026-12-06)
+if [[ -d /etc/apt ]]; then
+    check "fail2ban blocked by an apt pin" bash -c "apt-cache policy fail2ban 2>/dev/null | grep -q 'Candidate: (none)' || ! apt-cache show fail2ban >/dev/null 2>&1"
+elif [[ -f /etc/dnf/dnf.conf ]]; then
+    check "fail2ban excluded in dnf.conf" grep -Eq '^[[:space:]]*(excludepkgs|exclude)[[:space:]]*=.*fail2ban\*' /etc/dnf/dnf.conf
+fi
 
 AC=/etc/aide/aide.conf; ADB=/var/lib/aide/aide.db
 rhel && { AC=/etc/aide.conf; ADB=/var/lib/aide/aide.db.gz; }

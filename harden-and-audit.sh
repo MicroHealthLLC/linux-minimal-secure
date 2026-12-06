@@ -1726,8 +1726,11 @@ EOF
         in_container || die "automatic security updates are mandatory but ${timer} is not enabled and active"
         warn "container: ${timer} is not active here (it is enforced on a real host)"
     fi
-    if grep -Eq '^[[:space:]]*(exclude|excludepkgs)[[:space:]]*=' /etc/dnf/dnf.conf; then
-        warn "/etc/dnf/dnf.conf excludes packages from every update (review: $(grep -E '^[[:space:]]*(exclude|excludepkgs)[[:space:]]*=' /etc/dnf/dnf.conf | tr '\n' ' '))"
+    # fail2ban* is excluded on purpose (step 5.15); warn only about other excludes
+    local others
+    others=$(grep -E '^[[:space:]]*(exclude|excludepkgs)[[:space:]]*=' /etc/dnf/dnf.conf | sed -E 's/^[^=]*=//' | tr ', ' '\n\n' | grep -v -e '^$' -e '^fail2ban\*$' | tr '\n' ' ' || true)
+    if [[ -n $others ]]; then
+        warn "/etc/dnf/dnf.conf excludes packages from every update (review: ${others})"
     fi
     log "automatic updates: ${timer} active, upgrade_type=${type}, apply_updates=yes"
 }
@@ -4593,7 +4596,7 @@ selinux_antivirus_scan() {
 # same failed sign-ins locked administrators, the DSC controller and cluster
 # peers out of the estate. The step keeps its number so the counter is stable.
 remove_fail2ban() {
-    step "5.15 fail2ban removed (brute-force response is the TueriCore agent's HIDS)"
+    step "5.15 fail2ban removed and blocked (brute-force response is the TueriCore agent's HIDS)"
     if ! systemctl is-active --quiet tuericore-agent.service 2>/dev/null; then
         warn "tuericore-agent is not running on this host: without fail2ban it has no brute-force response until the agent is installed"
     fi
@@ -4602,19 +4605,54 @@ remove_fail2ban() {
     for p in fail2ban fail2ban-server fail2ban-firewalld fail2ban-systemd fail2ban-sendmail; do
         pkg_installed "$p" && pkgs+=("$p")
     done
-    if [[ ${#pkgs[@]} -eq 0 ]] && ! command -v fail2ban-client >/dev/null 2>&1; then
-        log "fail2ban is not installed"
-        return 0
-    fi
-    systemctl disable --now fail2ban.service >/dev/null 2>&1 || true
-    [[ ${#pkgs[@]} -gt 0 ]] && safe_purge "${pkgs[@]}"
-    # Our own jail and filter files (a purge leaves files it did not ship).
-    rm -f /etc/fail2ban/jail.d/60-harden.local /etc/fail2ban/jail.d/70-trusted-peers.local \
-        /etc/fail2ban/filter.d/harden-proxmox.conf
-    if command -v fail2ban-client >/dev/null 2>&1; then
-        warn "fail2ban is still installed (not from a package, or removing it would remove other packages): stopped and disabled"
+    if [[ ${#pkgs[@]} -gt 0 ]] || command -v fail2ban-client >/dev/null 2>&1; then
+        systemctl disable --now fail2ban.service >/dev/null 2>&1 || true
+        [[ ${#pkgs[@]} -gt 0 ]] && safe_purge "${pkgs[@]}"
+        # Our own jail and filter files (a purge leaves files it did not ship).
+        rm -f /etc/fail2ban/jail.d/60-harden.local /etc/fail2ban/jail.d/70-trusted-peers.local \
+            /etc/fail2ban/filter.d/harden-proxmox.conf
+        if command -v fail2ban-client >/dev/null 2>&1; then
+            warn "fail2ban is still installed (not from a package, or removing it would remove other packages): stopped and disabled"
+        else
+            log "fail2ban removed"
+        fi
     else
-        log "fail2ban removed"
+        log "fail2ban is not installed"
+    fi
+    block_fail2ban
+}
+
+# fail2ban may never come back, not even as a dependency or by hand (owner,
+# 2026-12-06: it was back on hosts hardened before 2.2.2's removal and locked
+# every remote user out again). Runs after the purge: dnf hides excluded
+# packages from removal too (safe_purge_rpm uses rpm -e, which ignores them).
+block_fail2ban() {
+    if [[ $OS_FAMILY == deb ]]; then
+        write_file 0644 /etc/apt/preferences.d/60-harden-no-fail2ban.pref <<'PREF'
+# harden-and-audit.sh step 5.15: fail2ban is retired and may never be installed again.
+# A negative priority makes apt refuse it, also as a dependency.
+Package: fail2ban*
+Pin: release a=*
+Pin-Priority: -1
+PREF
+        log "fail2ban blocked: apt pin -1 (/etc/apt/preferences.d/60-harden-no-fail2ban.pref)"
+    elif [[ -f /etc/dnf/dnf.conf ]]; then
+        local conf=/etc/dnf/dnf.conf line key val
+        line=$(grep -m1 -E '^[[:space:]]*(excludepkgs|exclude)[[:space:]]*=' "$conf" || true)
+        if [[ -n $line ]] && grep -Eq '(=|,|[[:space:]])fail2ban\*([,[:space:]]|$)' <<<"$line"; then
+            log "fail2ban blocked: already in dnf.conf excludepkgs"
+            return 0
+        fi
+        backup_file "$conf"
+        grep -q '^\[main\]' "$conf" || printf '[main]\n' >>"$conf"
+        if [[ -z $line ]]; then
+            sed -i '/^\[main\]/a excludepkgs=fail2ban*' "$conf"
+        else
+            key=$(sed -E 's/^[[:space:]]*([a-z]+)[[:space:]]*=.*/\1/' <<<"$line")
+            val=$(sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:],]+$//' <<<"$line")
+            sed -i -E "0,/^[[:space:]]*(excludepkgs|exclude)[[:space:]]*=.*/s##${key}=${val:+${val},}fail2ban*#" "$conf"
+        fi
+        log "fail2ban blocked: dnf.conf excludepkgs fail2ban*"
     fi
 }
 
