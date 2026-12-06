@@ -24,6 +24,8 @@ Owner policy since 2.0.1, stated for cloud machines: **nothing may stop, hang or
 | `package_ufw_removed`, `package_iptables-persistent_installed` (Debian 12) | SSG's CIS Debian profile chooses **nftables** as the firewall. The owner requires **UFW**, so these "nftables path" checks fail by design. UFW rules, default deny inbound, and loopback rules are all in place. |
 | `ufw_default_outgoing_rule` (Debian 13) | Requires outbound DROP. Real-time media and TURN relays send UDP to arbitrary peer ports, and DHCP lease renewal needs egress, so default-deny egress would break the server's purpose and risk a delayed lockout. Opt in with `UFW_OUTBOUND_POLICY=deny` (adds a DNS/DHCP/NTP/HTTP(S) allow-list plus `UFW_EXTRA_OUT`). |
 | `package_chrony_installed` | The same profile sets `var_timesync_service = systemd-timesyncd`, and the two packages conflict. timesyncd is used; if chrony is already installed, the script keeps and configures chrony instead. |
+| `package_timesyncd_installed`, `service_chronyd_disabled`, `service_timesyncd_enabled` (host that already runs chrony) | The reverse of the row above. One time daemon per host: when chrony is installed the script keeps it and never installs systemd-timesyncd beside it, so the timesyncd-path rules fail by design. Running both would be a duplicate the packages refuse anyway. |
+| `chronyd_configure_pool_and_server` (chrony hosts) | The check reads only `chrony.conf` and wants both a `pool` and a `server` line there. The script leaves the distribution's sources alone (Ubuntu 24.04+ keeps its pools in `sources.d`) and puts `NTP_SERVERS` in `sources.d/60-harden.sources`, so adding lines to `chrony.conf` would only repeat sources chrony already has. A site that wants the rule green sets one `pool` and one `server` line in `chrony.conf` itself. |
 | `journald_disable_forward_to_syslog` | Mutually exclusive with `journald_forward_to_syslog`. The rsyslog path is used (needed for the auditd `SYSLOG` alerts). |
 
 ## 3. Site-specific values the script cannot invent
@@ -70,6 +72,10 @@ GitHub runners have no KVM, so CI hardens a systemd-booted container. These rule
 | `kernel.modules_disabled`, `lockdown=` | Not set: they would block DKMS/NVIDIA driver loading (requirement 6). Unneeded filesystems/protocols are blacklisted instead. |
 | overlayfs | Disabled (CIS). Set `ALLOW_CONTAINERS=1` on Docker/Podman hosts. |
 | IPv6 RA | Disabled unless the host relies on SLAAC/RA (auto-detected), in which case the `accept_ra` sysctls fail rather than cutting connectivity. |
+| `package_rsync_removed` | The rsync client stays (backups and admin tooling depend on it); `rsync.service`, the daemon the rule is about, is disabled and masked. |
+| `/var/log` owner/group rules (`file_owner_*_var_log*`, `file_groupowner_*_var_log*`) | Only world bits are removed and the syslog/utmp files get their standard groups. Logs written by services under their own accounts (chrony, AIDE, site agents) keep their owner, because forcing root:root would make those services fail to write. |
+| `file_permissions_unauthorized_world_writable` | The sweep removes `o+w` from every regular file on local filesystems **except inside home directories and container/guest storage**. Homes are 0750, so a world-writable file inside one cannot be reached by other users, and tools such as uv create their lock files 0666 on purpose on every run (umask 027 does not apply), so a fix would undo itself. |
+| Agent-run scans (sandboxed collectors) | A scanner run without CAP_AUDIT_CONTROL or outside the host network namespace reports loaded audit rules, `audit_rules_immutable` (`-e 2`) and `disable_ipv6`/sysctl network rules as failing although they are in force. Verify with a root `oscap` run (`harden-and-audit.sh --scan-only` as root) before acting; do not "fix" them by adding duplicate rules files. |
 
 ## 7. ANSSI BP-028 High (informational profile)
 
