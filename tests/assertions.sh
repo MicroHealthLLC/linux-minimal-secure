@@ -199,7 +199,8 @@ fi
 check "audit=1 on the GRUB command line" grep -Eq '^GRUB_CMDLINE_LINUX=".*\baudit=1\b' /etc/default/grub
 check "no AppArmor arguments (would disable SELinux)" bash -c "! grep -Eq 'security=apparmor|apparmor=1' /etc/default/grub"
 check "no selinux=0 / enforcing=0"      bash -c "! grep -Eq '\b(selinux|enforcing)=0\b' /etc/default/grub"
-check "TLS client works under the FIPS policy (curl https)" curl -fsS -o /dev/null --max-time 30 https://dl.fedoraproject.org/pub/epel/
+# Two mirrors and retries: one site's outage must not fail the FIPS check.
+check "TLS client works under the FIPS policy (curl https)" bash -c "for u in https://dl.fedoraproject.org/pub/epel/ https://mirrors.kernel.org/fedora/; do curl -fsS -o /dev/null --max-time 30 --retry 2 --retry-delay 5 \"\$u\" && exit 0; done; exit 1"
 check "SHA-256 available"               bash -c "echo x | openssl dgst -sha256"
 # EL8 passes the policy to sshd as -o options (CRYPTO_POLICY); EL9+ includes a config snippet.
 check "sshd offers FIPS-approved ciphers only" bash -c "CRYPTO_POLICY=; f=/etc/crypto-policies/back-ends/opensshserver.config; grep -q '^CRYPTO_POLICY=' \$f && . \$f; sshd -T \$CRYPTO_POLICY 2>/dev/null | awk '\$1==\"ciphers\"{print \$2}' | tr , '\\n' | grep -vxE 'aes(128|192|256)-(ctr|cbc)|aes(128|256)-gcm@openssh.com' | wc -l | grep -qx 0"
