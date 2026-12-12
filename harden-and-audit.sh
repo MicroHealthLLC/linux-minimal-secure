@@ -1558,7 +1558,16 @@ install_base_stack_rhel() {
     opt=$(first_available audit-rules) && pkgs+=("$opt")
     dnf_install "${pkgs[@]}"
     log "installing pending updates"
-    dnf -y -q upgrade --refresh >/dev/null
+    # A just-published update can be unsynced across mirrors (seen 2026-12-12:
+    # kernel-devel-matched without its matching kernel-core), which fails a
+    # best-candidate upgrade with "nothing provides". Retry after a pause,
+    # then finish with --nobest like dnf_install; the host still ends patched.
+    dnf -y -q upgrade --refresh >/dev/null && return 0
+    warn "dnf upgrade failed; retrying after 60s (repository may be mid-sync)"
+    sleep 60
+    dnf -y -q upgrade --refresh >/dev/null && return 0
+    warn "dnf upgrade failed again; retrying with --nobest (repository out of sync)"
+    dnf -y -q --nobest upgrade --refresh >/dev/null
 }
 
 configure_unattended_upgrades() {
