@@ -4728,6 +4728,12 @@ aide_bulk_excludes() {
 !/(root|home/[^/]+)/\.config/(?!(autostart|systemd)(/|$))[^/]+(/|$)
 # Swap files (contents change with every page out)
 !/(swap\.img|swapfile)$
+# Tueri Core agent: its signed malware definitions and ClamAV databases
+# (verified against Tueri Core's signature on every load, replaced several
+# times a day), its benchmark scratch results, its outbound queue and its
+# status files. The agent's binary, configuration (/etc/tuericore-agent) and
+# credential stay watched.
+!/var/lib/tuericore-agent/(avdefs|avclamav|oscap|spool|status)(/|$)
 # Runtime state (tmpfs, rebuilt every boot) and sudo session recordings
 # (sudoers log_input/log_output: they grow with every sudo, tens of thousands
 # of files on a host driven by automation).
@@ -4777,6 +4783,44 @@ EOF
     done < <(tail -n +2 /proc/swaps)
 }
 
+# One digest per file, SHA-512, instead of every digest AIDE was built with.
+# Debian's and Ubuntu's aide.conf sets "Checksums = H" ("all checksums
+# compiled in"): AIDE 0.19 then computes sha256, sha512, sha512_256,
+# sha3_256, sha3_512, stribog256 and stribog512 - seven digests of every byte
+# under the catch-all "/ 0 Full" (99_aide_root). On 2026-12-12 a developer
+# laptop's daily check ran 18.5 hours at 100% of a core. SHA-512 alone is a
+# FIPS 140-approved digest (stribog, GOST R 34.11-2012, is not) and is what
+# the CIS/STIG audit-tool lines above already use; what AIDE detects - any
+# change to a watched file's content - is the same with one collision-
+# resistant digest as with seven. The redefinition must follow aide.conf's
+# group definitions and precede the catch-all; groups are expanded where they
+# are used, so the vendor 31_aide_* rules read before it keep their own sets
+# (small, specific paths). The first check after it reports no content
+# change for files that did not change; the --update that follows records
+# only SHA-512. EL's aide.conf already names sha256/sha512 and is left alone.
+aide_checksums() {
+    local aconf=$1 f=/etc/aide/aide.conf.d/19_harden_checksums
+    is_rhel && return 0
+    [[ -d /etc/aide/aide.conf.d ]] || return 0
+    write_file 0644 "$f" <<'EOF'
+# Managed by harden-and-audit.sh: one FIPS-approved digest (SHA-512) per file
+# instead of every digest AIDE was built with (aide.conf "Checksums = H").
+# Rules read after this file (the catch-all "/ 0 Full" included) use it.
+Checksums = sha512
+StaticFile = m+c+Checksums
+Full = InodeData+StaticFile
+VarTime = InodeData+Checksums
+VarInode = VarTime-i
+EOF
+    if ! aide --config-check --config "$aconf" >/dev/null 2>&1; then
+        # An AIDE that will not take the redefinition keeps its own digests.
+        rm -f "$f"
+        warn "AIDE: this AIDE refused the SHA-512-only checksum set; every compiled-in digest stays in use"
+        return 0
+    fi
+    log "AIDE: one digest per file (SHA-512)"
+}
+
 configure_aide_config() {
     step "5.18 AIDE configuration (database is built at the end)"
     aide_paths
@@ -4808,6 +4852,7 @@ configure_aide_config() {
         # (Name must match aide.conf's x_include filter: [a-zA-Z0-9_-]+.)
         aide_bulk_excludes | write_file 0644 /etc/aide/aide.conf.d/90_harden_bulk_excludes
     fi
+    aide_checksums "$aconf"
     # EL CIS: aide.conf root-only. (Debian/Ubuntu AIDE 0.19 reads it as _aide.)
     is_rhel && chmod 0600 "$aconf"
     aide --config-check --config "$aconf" >/dev/null 2>&1 || die "AIDE configuration check failed"
@@ -4830,13 +4875,19 @@ configure_aide_config() {
         systemctl daemon-reload
         # The vendor unit runs at normal CPU/IO priority: on a large busy disk the
         # check (an hour, GBs of memory) competed with the workload. Same
-        # priority as our own aidecheck.service.
+        # priority as our own aidecheck.service. CPUQuota: the lowest priority
+        # yields only when something else wants the CPU, so on a quiet machine
+        # the check still took a whole core for 18.5 hours (2026-12-12); it
+        # now takes at most half of one core, idle machine or not. It only
+        # makes the check slower; nothing is skipped.
         write_file 0644 /etc/systemd/system/dailyaidecheck.service.d/60-harden-priority.conf <<EOF
-# Managed by ${SCRIPT_NAME} - AIDE only uses idle CPU and disk time.
+# Managed by ${SCRIPT_NAME} - AIDE only uses idle CPU and disk time, and at
+# most half of one CPU core.
 [Service]
 Nice=19
 CPUSchedulingPolicy=batch
 IOSchedulingClass=idle
+CPUQuota=50%
 EOF
         systemctl daemon-reload
         systemctl enable dailyaidecheck.timer >/dev/null 2>&1 || true
@@ -4854,7 +4905,10 @@ ConditionPathExists=${AIDE_DB}
 Type=oneshot
 ExecStart=$(command -v aide) --config ${AIDE_CONF} --check
 Nice=19
+CPUSchedulingPolicy=batch
 IOSchedulingClass=idle
+# At most half of one CPU core, idle machine or not (2026-12-12).
+CPUQuota=50%
 
 [Install]
 WantedBy=multi-user.target

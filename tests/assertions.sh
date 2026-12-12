@@ -512,6 +512,10 @@ check "AIDE skips snap images" bash -c "aide --config $AC -p f:/snap/core24/1/us
 check "AIDE still watches shell dotfiles" bash -c "aide --config $AC -p f:/root/.bashrc 2>&1 | grep -qi '^\\[x\\]'"
 check "AIDE still watches .local/bin" bash -c "aide --config $AC -p f:/root/.local/bin/x 2>&1 | grep -qi '^\\[x\\]'"
 check "AIDE still watches authorized_keys" bash -c "aide --config $AC -p f:/root/.ssh/authorized_keys 2>&1 | grep -qi '^\\[x\\]'"
+check "AIDE skips the Tueri Core agent's signed definitions" bash -c "aide --config $AC -p f:/var/lib/tuericore-agent/avclamav/set-1/index 2>&1 | grep -Eq 'negative rule|no matching rule'"
+if ! rhel; then
+check "AIDE computes one digest (SHA-512) under the catch-all" bash -c "aide --config $AC -p f:/usr/bin/ls 2>&1 | grep -E '^\\[x\\]' | grep -q 'sha512' && ! aide --config $AC -p f:/usr/bin/ls 2>&1 | grep -E '^\\[x\\]' | grep -Eq 'stribog|sha3_|sha256'"
+fi
 if pve; then
 check "Proxmox VE: AIDE skips VM disks" bash -c "aide --config $AC -p f:/var/lib/vz/images/100/vm-100-disk-0.raw 2>&1 | grep -Eq 'negative rule|no matching rule'"
 check "Proxmox VE: AIDE skips container subvolumes" bash -c "aide --config $AC -p f:/rpool/data/subvol-101-disk-0/etc/passwd 2>&1 | grep -Eq 'negative rule|no matching rule'"
@@ -538,9 +542,11 @@ if rhel; then
 elif [[ $OS == ubuntu && ( -f /usr/lib/systemd/system/dailyaidecheck.timer || -f /lib/systemd/system/dailyaidecheck.timer ) ]]; then
     check "vendor dailyaidecheck.timer enabled" systemctl is-enabled dailyaidecheck.timer
     check "vendor dailyaidecheck runs at idle IO priority" bash -c "[[ \$(systemctl show -p IOSchedulingClass --value dailyaidecheck.service) == 3 ]]"
+    check "vendor dailyaidecheck takes at most half a CPU core" bash -c "[[ \$(systemctl show -p CPUQuotaPerSecUSec --value dailyaidecheck.service) == 500ms ]]"
     check "no duplicate aidecheck.timer" bash -c "! systemctl cat aidecheck.timer >/dev/null 2>&1"
 else
     check "aidecheck.service and timer enabled" bash -c "systemctl is-enabled aidecheck.service && systemctl is-enabled aidecheck.timer"
+    check "aidecheck takes at most half a CPU core" bash -c "[[ \$(systemctl show -p CPUQuotaPerSecUSec --value aidecheck.service) == 500ms ]]"
 fi
 check "shell startup files parse (bash -n)" bash -c "for f in /etc/profile /etc/bash.bashrc /etc/bashrc /etc/profile.d/*.sh /root/.bashrc /root/.profile /root/.bash_profile; do [[ -f \$f ]] || continue; bash -n \$f || exit 1; done"
 check "no umask line commented out by older versions" bash -c "! grep -qs 'superseded by harden-and-audit' /etc/profile /etc/bash.bashrc /etc/bashrc"
