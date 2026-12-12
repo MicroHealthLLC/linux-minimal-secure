@@ -514,7 +514,7 @@ check "AIDE still watches .local/bin" bash -c "aide --config $AC -p f:/root/.loc
 check "AIDE still watches authorized_keys" bash -c "aide --config $AC -p f:/root/.ssh/authorized_keys 2>&1 | grep -qi '^\\[x\\]'"
 check "AIDE skips the Tueri Core agent's signed definitions" bash -c "aide --config $AC -p f:/var/lib/tuericore-agent/avclamav/set-1/index 2>&1 | grep -Eq 'negative rule|no matching rule'"
 if ! rhel; then
-check "AIDE computes one digest (SHA-512) under the catch-all" bash -c "aide --config $AC -p f:/usr/bin/ls 2>&1 | grep -E '^\\[x\\]' | grep -q 'sha512' && ! aide --config $AC -p f:/usr/bin/ls 2>&1 | grep -E '^\\[x\\]' | grep -Eq 'stribog|sha3_|sha256'"
+check "AIDE computes one digest (SHA-512) under the catch-all" bash -c "aide --config $AC -p f:/usr/bin/ls 2>&1 | grep -iE '^\\[x\\]' | grep -q 'sha512' && ! aide --config $AC -p f:/usr/bin/ls 2>&1 | grep -iE '^\\[x\\]' | grep -Eq 'stribog|sha3_|sha256'"
 fi
 if pve; then
 check "Proxmox VE: AIDE skips VM disks" bash -c "aide --config $AC -p f:/var/lib/vz/images/100/vm-100-disk-0.raw 2>&1 | grep -Eq 'negative rule|no matching rule'"
