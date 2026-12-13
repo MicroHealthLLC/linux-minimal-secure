@@ -1974,7 +1974,7 @@ EOF
                 arm64:b64) tbl=aarch64 ;; arm64:b32) tbl=arm ;;
                 *) continue ;;
             esac
-            if ausyscall "$tbl" "$sc" >/dev/null 2>&1; then
+            if ausyscall --exact "$tbl" "$sc" >/dev/null 2>&1; then
                 newrules+=("-a always,exit -F arch=${abi} -S ${sc} -F auid>=${uid} -F auid!=unset -k ${key}")
             fi
         done
@@ -2017,6 +2017,7 @@ EOF
 ## Managed by harden-and-audit.sh - make the configuration immutable until reboot.
 -e 2
 EOF
+    audit_drop_unknown_syscalls ${rules_dir}/[0-9]*-harden*.rules
     chmod 0600 ${rules_dir}/*.rules
     augenrules --check >/dev/null 2>&1 || true
 
@@ -2051,6 +2052,54 @@ EOF
     else
         systemctl start auditd.service
     fi
+}
+
+# audit_drop_unknown_syscalls FILE... - remove from every "-F arch=b64|b32
+# -S a,b,c" rule the syscalls this architecture does not have, and the rule
+# when none is left. 64-bit ARM has no chmod, chown, lchown, creat, open,
+# unlink, rename, rmdir, create_module or query_module (only the *at forms,
+# which the same rules list), so auditctl rejected those lines and
+# augenrules --load failed after loading "-e 2" (unifi-ctrl, Raspberry Pi,
+# 2026-12-13). Nothing is lost: the remaining syscalls are the ones the C
+# library calls there. "ausyscall --exact": without it a name is matched as
+# a substring (chmod -> fchmod) and always "exists".
+audit_drop_unknown_syscalls() {
+    local t64 t32 f tmp line arch list sc tbl kept dropped
+    case $(uname -m) in
+        x86_64) t64=x86_64 t32=i386 ;;
+        aarch64) t64=aarch64 t32=arm ;;
+        *) return 0 ;;
+    esac
+    command -v ausyscall >/dev/null 2>&1 || return 0
+    for f in "$@"; do
+        [[ -f $f ]] || continue
+        tmp=$(mktemp)
+        dropped=()
+        while IFS= read -r line || [[ -n $line ]]; do
+            if [[ $line =~ -F\ arch=(b64|b32)\ .*-S\ ([a-z0-9_,]+) ]]; then
+                arch=${BASH_REMATCH[1]}
+                list=${BASH_REMATCH[2]}
+                tbl=$t64
+                [[ $arch == b32 ]] && tbl=$t32
+                kept=""
+                for sc in ${list//,/ }; do
+                    if ausyscall --exact "$tbl" "$sc" >/dev/null 2>&1; then
+                        kept+="${kept:+,}${sc}"
+                    else
+                        dropped+=("${arch}:${sc}")
+                    fi
+                done
+                [[ -z $kept ]] && continue
+                line=${line/"-S ${list}"/"-S ${kept}"}
+            fi
+            printf '%s\n' "$line"
+        done <"$f" >"$tmp"
+        if [[ ${#dropped[@]} -gt 0 ]]; then
+            cat "$tmp" >"$f"
+            log "audit rules $(basename "$f"): left out syscalls this architecture does not have: ${dropped[*]}"
+        fi
+        rm -f "$tmp"
+    done
 }
 
 # audit_watches_to_syscall FILE - add the syscall form next to every
