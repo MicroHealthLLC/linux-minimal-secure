@@ -79,6 +79,7 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 : "${PROXMOX_MODE:=auto}"           # auto|0|1 - Proxmox VE node (auto: pve-manager is installed)
 : "${PVE_ROOT_SSH:=auto}"           # auto|yes|prohibit-password - root SSH on Proxmox VE (auto: keys only if a sudo admin exists)
 : "${PVE_ROOT_PASSWORD_FROM:=}"     # Proxmox VE: CIDR(s) root may still SSH from with a password, e.g. 192.168.0.0/16 (empty = keys only)
+: "${MINLEN:=13}"                   # pam_pwquality minlen. 13, not the CIS 15: every managed host's mhhq-admin and root passwords are 13 characters (uniform, dsc-on-prem owner decision 2026-12-05); 15 would reject the next password change on every host that reuses them
 : "${PVE_REPO:=auto}"               # auto|enterprise|no-subscription|keep - Proxmox repositories (auto: by subscription status)
 : "${PVE_FIREWALL_ENABLE:=0}"       # 1 = turn the Proxmox datacenter firewall on (SSH + web UI allowed first)
 : "${PVE_FIREWALL_MGMT_SOURCE:=}"   # source CIDR(s) allowed to SSH/8006 when enabling (empty = any)
@@ -612,37 +613,53 @@ apt_update() {
     apt-get "${APT_LOCK_WAIT[@]}" update -q -o Acquire::Retries=5
 }
 
+# apt_purge_check SET PKG... - simulate "apt-get purge PKG...": 0 when apt
+# resolves it and removes only packages in SET (space padded, " a b "),
+# 1 when it removes something else or nothing, 2 when apt cannot resolve it
+# (exit 100, e.g. "pkgProblemResolver::Resolve generated breaks"; such a
+# simulation prints no Purg lines, so it must not count as "no collateral").
+apt_purge_check() {
+    local set=$1 out r
+    shift
+    out=$(apt-get -s purge "$@" 2>/dev/null) || return 2
+    local -a removed=()
+    mapfile -t removed < <(awk '/^Purg /{print $2}' <<<"$out")
+    [[ ${#removed[@]} -eq 0 ]] && return 1
+    for r in "${removed[@]}"; do
+        [[ $set == *" ${r%%:*} "* ]] || return 1
+    done
+    return 0
+}
+
 # Purge PACKAGES only when apt would not remove anything outside the given
 # set (dependency-aware - protects packages that merely link to X11 libs).
 safe_purge() {
-    local -a wanted=("$@") keep=() removed=()
-    local pkg
+    local -a wanted=("$@") keep=()
+    local pkg rc
     [[ ${#wanted[@]} -eq 0 ]] && return 0
     if is_rhel; then
         safe_purge_rpm "${wanted[@]}"
         return 0
     fi
     local set=" ${wanted[*]} "
-    mapfile -t removed < <(apt-get -s purge "${wanted[@]}" 2>/dev/null | awk '/^Purg /{print $2}')
-    local collateral=0
-    for pkg in "${removed[@]}"; do
-        [[ $set == *" ${pkg%%:*} "* ]] || collateral=1
-    done
-    if [[ $collateral -eq 0 ]]; then
+    if apt_purge_check "$set" "${wanted[@]}"; then
         keep=("${wanted[@]}")
     else
+        # Add one package at a time and keep it only while the cumulative
+        # set still resolves without collateral: the final purge is then
+        # exactly a set apt has simulated successfully. Some packages pass
+        # alone but not together (Ubuntu 24.04: xkb-data with the X11
+        # libraries makes the resolver fail - kbd needs console-setup,
+        # which needs xkb-data), so each is checked with
+        # the ones already kept.
         for pkg in "${wanted[@]}"; do
-            mapfile -t removed < <(apt-get -s purge "$pkg" 2>/dev/null | awk '/^Purg /{print $2}')
-            local ok=1 r
-            [[ ${#removed[@]} -eq 0 ]] && ok=0
-            for r in "${removed[@]}"; do
-                [[ $set == *" ${r%%:*} "* ]] || ok=0
-            done
-            if [[ $ok -eq 1 ]]; then
-                keep+=("$pkg")
-            else
-                log "keeping ${pkg}: removing it would also remove non-target packages"
-            fi
+            rc=0
+            apt_purge_check "$set" "${keep[@]}" "$pkg" || rc=$?
+            case $rc in
+                0) keep+=("$pkg") ;;
+                2) warn "keeping ${pkg}: apt could not resolve removing it" ;;
+                *) log "keeping ${pkg}: removing it would also remove non-target packages" ;;
+            esac
         done
     fi
     if [[ ${#keep[@]} -gt 0 ]]; then
@@ -1558,7 +1575,16 @@ install_base_stack_rhel() {
     opt=$(first_available audit-rules) && pkgs+=("$opt")
     dnf_install "${pkgs[@]}"
     log "installing pending updates"
-    dnf -y -q upgrade --refresh >/dev/null
+    # A just-published update can be unsynced across mirrors (seen 2026-12-12:
+    # kernel-devel-matched without its matching kernel-core), which fails a
+    # best-candidate upgrade with "nothing provides". Retry after a pause,
+    # then finish with --nobest like dnf_install; the host still ends patched.
+    dnf -y -q upgrade --refresh >/dev/null && return 0
+    warn "dnf upgrade failed; retrying after 60s (repository may be mid-sync)"
+    sleep 60
+    dnf -y -q upgrade --refresh >/dev/null && return 0
+    warn "dnf upgrade failed again; retrying with --nobest (repository out of sync)"
+    dnf -y -q --nobest upgrade --refresh >/dev/null
 }
 
 configure_unattended_upgrades() {
@@ -1949,7 +1975,7 @@ EOF
                 arm64:b64) tbl=aarch64 ;; arm64:b32) tbl=arm ;;
                 *) continue ;;
             esac
-            if ausyscall "$tbl" "$sc" >/dev/null 2>&1; then
+            if ausyscall --exact "$tbl" "$sc" >/dev/null 2>&1; then
                 newrules+=("-a always,exit -F arch=${abi} -S ${sc} -F auid>=${uid} -F auid!=unset -k ${key}")
             fi
         done
@@ -1992,6 +2018,7 @@ EOF
 ## Managed by harden-and-audit.sh - make the configuration immutable until reboot.
 -e 2
 EOF
+    audit_drop_unknown_syscalls ${rules_dir}/[0-9]*-harden*.rules
     chmod 0600 ${rules_dir}/*.rules
     augenrules --check >/dev/null 2>&1 || true
 
@@ -2026,6 +2053,54 @@ EOF
     else
         systemctl start auditd.service
     fi
+}
+
+# audit_drop_unknown_syscalls FILE... - remove from every "-F arch=b64|b32
+# -S a,b,c" rule the syscalls this architecture does not have, and the rule
+# when none is left. 64-bit ARM has no chmod, chown, lchown, creat, open,
+# unlink, rename, rmdir, create_module or query_module (only the *at forms,
+# which the same rules list), so auditctl rejected those lines and
+# augenrules --load failed after loading "-e 2" (unifi-ctrl, Raspberry Pi,
+# 2026-12-13). Nothing is lost: the remaining syscalls are the ones the C
+# library calls there. "ausyscall --exact": without it a name is matched as
+# a substring (chmod -> fchmod) and always "exists".
+audit_drop_unknown_syscalls() {
+    local t64 t32 f tmp line arch list sc tbl kept dropped
+    case $(uname -m) in
+        x86_64) t64=x86_64 t32=i386 ;;
+        aarch64) t64=aarch64 t32=arm ;;
+        *) return 0 ;;
+    esac
+    command -v ausyscall >/dev/null 2>&1 || return 0
+    for f in "$@"; do
+        [[ -f $f ]] || continue
+        tmp=$(mktemp)
+        dropped=()
+        while IFS= read -r line || [[ -n $line ]]; do
+            if [[ $line =~ -F\ arch=(b64|b32)\ .*-S\ ([a-z0-9_,]+) ]]; then
+                arch=${BASH_REMATCH[1]}
+                list=${BASH_REMATCH[2]}
+                tbl=$t64
+                [[ $arch == b32 ]] && tbl=$t32
+                kept=""
+                for sc in ${list//,/ }; do
+                    if ausyscall --exact "$tbl" "$sc" >/dev/null 2>&1; then
+                        kept+="${kept:+,}${sc}"
+                    else
+                        dropped+=("${arch}:${sc}")
+                    fi
+                done
+                [[ -z $kept ]] && continue
+                line=${line/"-S ${list}"/"-S ${kept}"}
+            fi
+            printf '%s\n' "$line"
+        done <"$f" >"$tmp"
+        if [[ ${#dropped[@]} -gt 0 ]]; then
+            cat "$tmp" >"$f"
+            log "audit rules $(basename "$f"): left out syscalls this architecture does not have: ${dropped[*]}"
+        fi
+        rm -f "$tmp"
+    done
 }
 
 # audit_watches_to_syscall FILE - add the syscall form next to every
@@ -3031,6 +3106,13 @@ EOF
     chmod 0600 "$tmp"
     local f
     for f in /etc/ssh/sshd_config.d/*.conf; do
+        # dsc-on-prem's dsc-state manages drop-ins itself (45-root-internal.conf:
+        # root keeps password SSH login from 192.168.0.0/16, the same exception
+        # PVE nodes get above). Commenting their keys out silently removed that
+        # exception and drifted the files (unifi-ctrl, 2026-12-13). dsc-state
+        # marks every file it manages with a first-line "# DSC " comment; skip
+        # those and leave them to dsc-state.
+        if [[ $(head -1 "$f" 2>/dev/null) == "# DSC "* ]]; then continue; fi
         backup_file "$f"
         sed -i -E "s/^([[:space:]]*(${keys})[[:space:]].*)/# overridden by ${MARK}: \1/I" "$f"
         chmod 0600 "$f"
@@ -3472,9 +3554,13 @@ configure_firewalld() {
 
 configure_pam() {
     step "5.5 PAM: password quality, history, lockout, hashing, su restriction"
-    write_file 0644 /etc/security/pwquality.conf <<'EOF'
+    write_file 0644 /etc/security/pwquality.conf <<EOF
 # Managed by harden-and-audit.sh - CIS L2 / DISA STIG password complexity.
-minlen = 15
+# minlen: 13, not the CIS 15. Every managed host's mhhq-admin and root
+# passwords are 13 characters (uniform, owner decision recorded in
+# dsc-on-prem 2026-12-05); with 15, pam_pwquality would reject the next
+# password change on every host that reuses them. Set MINLEN=<n> to override.
+minlen = ${MINLEN}
 dcredit = -1
 ucredit = -1
 lcredit = -1
@@ -5061,7 +5147,7 @@ provision_media_coturn_libs() {
     [[ ${#missing[@]} -gt 0 ]] && warn "media libraries unavailable on this release: ${missing[*]}"
     pkg_install "${pkgs[@]}"
     pkg_mark_manual "${pkgs[@]}"
-    if is_deb && pkg_installed libx11-6 && ! apt-get -s purge libx11-6 2>/dev/null | awk '/^Purg /{print $2}' | qgrep -Ev '^(libx11-6|libx11-xcb1)$'; then
+    if is_deb && pkg_installed libx11-6 && ! apt_purge_check " libx11-6 libx11-xcb1 " libx11-6; then
         warn "libx11-6 is still installed only because a non-graphical package depends on it"
     fi
     log "installed ${#pkgs[@]} media/coturn runtime libraries"

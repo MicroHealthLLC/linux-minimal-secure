@@ -147,6 +147,7 @@ The table describes the Debian family; the RHEL-family equivalents follow it.
 | `PVE_FIREWALL_ENABLE` | `0` | Proxmox: `1` turns the datacenter firewall on (SSH and 8006 accept rules first, existing rules kept). **Cluster-wide** setting |
 | `PVE_FIREWALL_MGMT_SOURCE` | *(empty)* | Proxmox: source CIDR(s) for those SSH/8006 rules (empty = any) |
 | `PVE_KERNEL_FIPS` | `0` | Proxmox: `1` also boots the node with `fips=1` (unsupported by Proxmox; may keep corosync out of quorum) |
+| `MINLEN` | `13` | `pam_pwquality` minlen. 13, not the CIS 15, because every managed host's uniform mhhq-admin/root passwords are 13 characters (dsc-on-prem owner decision 2026-12-05); CIS-only hosts can set `MINLEN=15` |
 | `KEEP_IPV6_RA` | `auto` | `auto` keeps RA when SLAAC is in use |
 | `FIREWALL_OUTBOUND_POLICY` / `FIREWALL_EXTRA_OUT` | `allow` / *(empty)* | `deny` + allow-list for egress filtering (UFW or firewalld). The old names `UFW_OUTBOUND_POLICY` / `UFW_EXTRA_OUT` still work |
 | `EPEL_ENABLE` | `1` | RHEL family: enable CRB/PowerTools + EPEL (dkms, some media libraries). Not used on Fedora |

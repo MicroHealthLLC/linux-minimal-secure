@@ -48,7 +48,13 @@ jobs:
       - name: shellcheck
         run: |
           docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d \
-            -x --severity=warning harden-and-audit.sh tests/run-ci.sh tests/assertions.sh tests/container-init.sh tests/pve-stub.sh tests/k8s-stub.sh
+            -x --severity=warning harden-and-audit.sh tests/run-ci.sh tests/assertions.sh tests/container-init.sh tests/pve-stub.sh tests/k8s-stub.sh tests/safe-purge-test.sh tests/audit-syscalls-test.sh tests/dsc-dropin-test.sh
+      - name: safe_purge unit test
+        run: bash tests/safe-purge-test.sh
+      - name: audit syscall filter unit test
+        run: bash tests/audit-syscalls-test.sh
+      - name: dsc drop-in skip unit test
+        run: bash tests/dsc-dropin-test.sh
 
   harden-and-scan:
     name: ${{ matrix.distro }} ${{ matrix.version }} ${{ matrix.variant }} - harden + SCAP
