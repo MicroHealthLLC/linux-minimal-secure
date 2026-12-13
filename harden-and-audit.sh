@@ -79,6 +79,7 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 : "${PROXMOX_MODE:=auto}"           # auto|0|1 - Proxmox VE node (auto: pve-manager is installed)
 : "${PVE_ROOT_SSH:=auto}"           # auto|yes|prohibit-password - root SSH on Proxmox VE (auto: keys only if a sudo admin exists)
 : "${PVE_ROOT_PASSWORD_FROM:=}"     # Proxmox VE: CIDR(s) root may still SSH from with a password, e.g. 192.168.0.0/16 (empty = keys only)
+: "${MINLEN:=13}"                   # pam_pwquality minlen. 13, not the CIS 15: every managed host's mhhq-admin and root passwords are 13 characters (uniform, dsc-on-prem owner decision 2026-12-05); 15 would reject the next password change on every host that reuses them
 : "${PVE_REPO:=auto}"               # auto|enterprise|no-subscription|keep - Proxmox repositories (auto: by subscription status)
 : "${PVE_FIREWALL_ENABLE:=0}"       # 1 = turn the Proxmox datacenter firewall on (SSH + web UI allowed first)
 : "${PVE_FIREWALL_MGMT_SOURCE:=}"   # source CIDR(s) allowed to SSH/8006 when enabling (empty = any)
@@ -3105,6 +3106,13 @@ EOF
     chmod 0600 "$tmp"
     local f
     for f in /etc/ssh/sshd_config.d/*.conf; do
+        # dsc-on-prem's dsc-state manages drop-ins itself (45-root-internal.conf:
+        # root keeps password SSH login from 192.168.0.0/16, the same exception
+        # PVE nodes get above). Commenting their keys out silently removed that
+        # exception and drifted the files (unifi-ctrl, 2026-12-13). dsc-state
+        # marks every file it manages with a first-line "# DSC " comment; skip
+        # those and leave them to dsc-state.
+        if [[ $(head -1 "$f" 2>/dev/null) == "# DSC "* ]]; then continue; fi
         backup_file "$f"
         sed -i -E "s/^([[:space:]]*(${keys})[[:space:]].*)/# overridden by ${MARK}: \1/I" "$f"
         chmod 0600 "$f"
@@ -3546,9 +3554,13 @@ configure_firewalld() {
 
 configure_pam() {
     step "5.5 PAM: password quality, history, lockout, hashing, su restriction"
-    write_file 0644 /etc/security/pwquality.conf <<'EOF'
+    write_file 0644 /etc/security/pwquality.conf <<EOF
 # Managed by harden-and-audit.sh - CIS L2 / DISA STIG password complexity.
-minlen = 15
+# minlen: 13, not the CIS 15. Every managed host's mhhq-admin and root
+# passwords are 13 characters (uniform, owner decision recorded in
+# dsc-on-prem 2026-12-05); with 15, pam_pwquality would reject the next
+# password change on every host that reuses them. Set MINLEN=<n> to override.
+minlen = ${MINLEN}
 dcredit = -1
 ucredit = -1
 lcredit = -1
