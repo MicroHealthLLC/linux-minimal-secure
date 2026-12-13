@@ -25,8 +25,11 @@ mkdir -p "$DIR" "$WORK/backups"
 loop=$(awk '/for f in \/etc\/ssh\/sshd_config\.d\/\*\.conf; do/ {p=1} p {print} p && /^    done$/ {exit}' "$REPO/harden-and-audit.sh")
 [[ -n $loop ]] || { echo "FAIL: sshd_config.d loop not found in harden-and-audit.sh" >&2; exit 1; }
 [[ $loop == *'"# DSC "'* ]] || { echo "FAIL: the loop no longer skips # DSC drop-ins" >&2; exit 1; }
+# MARK and keys are read by the eval'd loop below, which shellcheck cannot see.
+# shellcheck disable=SC2034
 MARK="harden-and-audit"
 backup_file() { cp "$1" "$WORK/backups/$(basename "$1")"; }
+# shellcheck disable=SC2034
 keys="PermitRootLogin|PasswordAuthentication"
 
 # Fixtures: a dsc-state drop-in (the real 45-root-internal.conf body), one
