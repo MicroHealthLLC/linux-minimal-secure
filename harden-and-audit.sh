@@ -612,37 +612,53 @@ apt_update() {
     apt-get "${APT_LOCK_WAIT[@]}" update -q -o Acquire::Retries=5
 }
 
+# apt_purge_check SET PKG... - simulate "apt-get purge PKG...": 0 when apt
+# resolves it and removes only packages in SET (space padded, " a b "),
+# 1 when it removes something else or nothing, 2 when apt cannot resolve it
+# (exit 100, e.g. "pkgProblemResolver::Resolve generated breaks"; such a
+# simulation prints no Purg lines, so it must not count as "no collateral").
+apt_purge_check() {
+    local set=$1 out r
+    shift
+    out=$(apt-get -s purge "$@" 2>/dev/null) || return 2
+    local -a removed=()
+    mapfile -t removed < <(awk '/^Purg /{print $2}' <<<"$out")
+    [[ ${#removed[@]} -eq 0 ]] && return 1
+    for r in "${removed[@]}"; do
+        [[ $set == *" ${r%%:*} "* ]] || return 1
+    done
+    return 0
+}
+
 # Purge PACKAGES only when apt would not remove anything outside the given
 # set (dependency-aware - protects packages that merely link to X11 libs).
 safe_purge() {
-    local -a wanted=("$@") keep=() removed=()
-    local pkg
+    local -a wanted=("$@") keep=()
+    local pkg rc
     [[ ${#wanted[@]} -eq 0 ]] && return 0
     if is_rhel; then
         safe_purge_rpm "${wanted[@]}"
         return 0
     fi
     local set=" ${wanted[*]} "
-    mapfile -t removed < <(apt-get -s purge "${wanted[@]}" 2>/dev/null | awk '/^Purg /{print $2}')
-    local collateral=0
-    for pkg in "${removed[@]}"; do
-        [[ $set == *" ${pkg%%:*} "* ]] || collateral=1
-    done
-    if [[ $collateral -eq 0 ]]; then
+    if apt_purge_check "$set" "${wanted[@]}"; then
         keep=("${wanted[@]}")
     else
+        # Add one package at a time and keep it only while the cumulative
+        # set still resolves without collateral: the final purge is then
+        # exactly a set apt has simulated successfully. Some packages pass
+        # alone but not together (Ubuntu 24.04: xkb-data with the X11
+        # libraries makes the resolver fail - kbd needs console-setup,
+        # which needs xkb-data), so each is checked with
+        # the ones already kept.
         for pkg in "${wanted[@]}"; do
-            mapfile -t removed < <(apt-get -s purge "$pkg" 2>/dev/null | awk '/^Purg /{print $2}')
-            local ok=1 r
-            [[ ${#removed[@]} -eq 0 ]] && ok=0
-            for r in "${removed[@]}"; do
-                [[ $set == *" ${r%%:*} "* ]] || ok=0
-            done
-            if [[ $ok -eq 1 ]]; then
-                keep+=("$pkg")
-            else
-                log "keeping ${pkg}: removing it would also remove non-target packages"
-            fi
+            rc=0
+            apt_purge_check "$set" "${keep[@]}" "$pkg" || rc=$?
+            case $rc in
+                0) keep+=("$pkg") ;;
+                2) warn "keeping ${pkg}: apt could not resolve removing it" ;;
+                *) log "keeping ${pkg}: removing it would also remove non-target packages" ;;
+            esac
         done
     fi
     if [[ ${#keep[@]} -gt 0 ]]; then
@@ -5070,7 +5086,7 @@ provision_media_coturn_libs() {
     [[ ${#missing[@]} -gt 0 ]] && warn "media libraries unavailable on this release: ${missing[*]}"
     pkg_install "${pkgs[@]}"
     pkg_mark_manual "${pkgs[@]}"
-    if is_deb && pkg_installed libx11-6 && ! apt-get -s purge libx11-6 2>/dev/null | awk '/^Purg /{print $2}' | qgrep -Ev '^(libx11-6|libx11-xcb1)$'; then
+    if is_deb && pkg_installed libx11-6 && ! apt_purge_check " libx11-6 libx11-xcb1 " libx11-6; then
         warn "libx11-6 is still installed only because a non-graphical package depends on it"
     fi
     log "installed ${#pkgs[@]} media/coturn runtime libraries"
